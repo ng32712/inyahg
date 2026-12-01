@@ -72,7 +72,7 @@ export default function AboutPage() {
           <div className="lg:col-span-6">
             <div className="rounded-3xl overflow-hidden border border-[#E5E2D8] bg-[#FAF9F5] p-3">
               <img
-                src={STUDIO_MEDIA.studioStory}
+                src={storefrontSettings.storyImage || STUDIO_MEDIA.studioStory}
                 alt="CraftedLabs design studio table with layout mockups and typography sheets"
                 referrerPolicy="no-referrer"
                 className="w-full aspect-[16/10] object-cover rounded-2xl"

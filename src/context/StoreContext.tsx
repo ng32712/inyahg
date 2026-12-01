@@ -36,9 +36,11 @@ export const DEFAULT_STOREFRONT_SETTINGS: StorefrontSettings = {
   announcementText:
     'CRAFTEDLABS DIGITAL STUDIO · FREE RESOURCES & NESTUGE CHECKOUT · BUILT FOR REAL-WORLD USE',
   spotlightProductId: 'prod-solobiz-os',
+  heroImage: '',
   storyTitle: 'Good ideas deserve better tools.',
   storyBody:
     'Too many digital tools trade clarity for complexity. CraftedLabs focuses on simplicity, practical everyday value, and thoughtful editorial structure—so you spend less time wrestling software and more time shipping meaningful work.',
+  storyImage: '',
   updatedAt: '',
 };
 

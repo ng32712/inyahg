@@ -162,6 +162,16 @@ export default function AdminPage() {
     storefrontSettings || DEFAULT_STOREFRONT_SETTINGS
   );
   const [savingStorefront, setSavingStorefront] = useState(false);
+  const [mediaLibrary, setMediaLibrary] = useState<
+    { url: string; label: string; source: 'project' | 'upload' }[]
+  >([]);
+  const [uploadingStoreImgTarget, setUploadingStoreImgTarget] = useState<
+    string | null
+  >(null);
+  const [categoryEdits, setCategoryEdits] = useState<
+    Record<string, { name: string; shortDesc: string; image: string }>
+  >({});
+  const [savingCategoryId, setSavingCategoryId] = useState<string | null>(null);
 
   // Category Manager state
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -270,17 +280,27 @@ export default function AdminPage() {
     if (!auth.currentUser && !adminToken) return;
     try {
       const headers = await getAuthHeaders();
-      const [ovRes, prodRes, catRes, ordRes, subRes, msgRes, discRes, sfRes] =
-        await Promise.all([
-          fetch('/api/admin/overview', { headers }),
-          fetch('/api/admin/products', { headers }),
-          fetch('/api/admin/categories', { headers }),
-          fetch('/api/admin/orders', { headers }),
-          fetch('/api/admin/subscribers', { headers }),
-          fetch('/api/admin/messages', { headers }),
-          fetch('/api/admin/discounts', { headers }),
-          fetch('/api/admin/storefront', { headers }),
-        ]);
+      const [
+        ovRes,
+        prodRes,
+        catRes,
+        ordRes,
+        subRes,
+        msgRes,
+        discRes,
+        sfRes,
+        mediaRes,
+      ] = await Promise.all([
+        fetch('/api/admin/overview', { headers }),
+        fetch('/api/admin/products', { headers }),
+        fetch('/api/admin/categories', { headers }),
+        fetch('/api/admin/orders', { headers }),
+        fetch('/api/admin/subscribers', { headers }),
+        fetch('/api/admin/messages', { headers }),
+        fetch('/api/admin/discounts', { headers }),
+        fetch('/api/admin/storefront', { headers }),
+        fetch('/api/admin/media', { headers }),
+      ]);
 
       if (ovRes.ok) setOverview((await ovRes.json()) as AdminOverview);
       if (prodRes.ok) {
@@ -291,6 +311,17 @@ export default function AdminPage() {
         const d = (await catRes.json()) as { categories: CategoryInfo[] };
         if (Array.isArray(d.categories) && d.categories.length > 0) {
           setAdminCategories(d.categories);
+          setCategoryEdits((prev) => {
+            const next = { ...prev };
+            for (const c of d.categories) {
+              next[c.id] = {
+                name: c.name,
+                shortDesc: c.shortDesc,
+                image: c.image,
+              };
+            }
+            return next;
+          });
         }
       }
       if (ordRes.ok) {
@@ -317,6 +348,14 @@ export default function AdminPage() {
         };
         setSfForm(d.storefrontSettings);
         setStorefrontSettings(d.storefrontSettings);
+      }
+      if (mediaRes.ok) {
+        const d = (await mediaRes.json()) as {
+          images: { url: string; label: string; source: 'project' | 'upload' }[];
+        };
+        if (Array.isArray(d.images)) {
+          setMediaLibrary(d.images);
+        }
       }
     } catch {
       setActionError('Failed to load admin workspace data.');
@@ -474,6 +513,77 @@ export default function AdminPage() {
     }
   };
 
+  const uploadPreviewAsset = async (
+    file: File,
+    targetKey: string
+  ): Promise<string | null> => {
+    setActionError('');
+    setActionNotice('');
+    setUploadingStoreImgTarget(targetKey);
+    try {
+      const headers = await getAuthHeaders();
+      const formData = new FormData();
+      formData.append('image', file);
+      const res = await fetch('/api/admin/upload/preview', {
+        method: 'POST',
+        headers,
+        body: formData,
+      });
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok || !data.url) {
+        setActionError(data.error || 'Image upload failed.');
+        return null;
+      }
+      setMediaLibrary((prev) => [
+        { url: data.url!, label: file.name, source: 'upload' },
+        ...prev.filter((item) => item.url !== data.url),
+      ]);
+      return data.url;
+    } catch {
+      setActionError('Image upload error.');
+      return null;
+    } finally {
+      setUploadingStoreImgTarget(null);
+    }
+  };
+
+  const handleSaveCategoryCard = async (categoryId: string) => {
+    const draft = categoryEdits[categoryId];
+    if (!draft) return;
+    setActionError('');
+    setActionNotice('');
+    setSavingCategoryId(categoryId);
+    try {
+      const headers = await getAuthHeaders({
+        'Content-Type': 'application/json',
+      });
+      const res = await fetch(
+        `/api/admin/categories/${encodeURIComponent(categoryId)}`,
+        {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify(draft),
+        }
+      );
+      const data = (await res.json()) as {
+        categories?: CategoryInfo[];
+        error?: string;
+      };
+      if (!res.ok || !data.categories) {
+        setActionError(data.error || 'Could not update category card.');
+        return;
+      }
+      setAdminCategories(data.categories);
+      await refreshCatalog();
+      broadcastStoreSync();
+      setActionNotice(`Category card "${draft.name}" updated on homepage.`);
+    } catch {
+      setActionError('Network error updating category card.');
+    } finally {
+      setSavingCategoryId(null);
+    }
+  };
+
   const handleSaveStorefront = async (e: FormEvent) => {
     e.preventDefault();
     setActionError('');
@@ -486,7 +596,13 @@ export default function AdminPage() {
       const res = await fetch('/api/admin/storefront', {
         method: 'PUT',
         headers,
-        body: JSON.stringify(sfForm),
+        body: JSON.stringify({
+          ...sfForm,
+          heroImage: sfForm.heroImage?.trim() ? sfForm.heroImage.trim() : null,
+          storyImage: sfForm.storyImage?.trim()
+            ? sfForm.storyImage.trim()
+            : null,
+        }),
       });
       const data = (await res.json()) as {
         storefrontSettings?: StorefrontSettings;
@@ -501,7 +617,7 @@ export default function AdminPage() {
       await refreshCatalog();
       broadcastStoreSync();
       setActionNotice(
-        'Customer webstore headline, copy, and spotlight updated live.'
+        'Customer webstore copy, images, and spotlight updated live.'
       );
     } catch {
       setActionError('Network error updating storefront.');
@@ -2417,215 +2533,522 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* TAB 3: LIVE CUSTOMER STOREFRONT DESIGN & COPY */}
+        {/* TAB 3: LIVE CUSTOMER STOREFRONT DESIGN, IMAGES & COPY */}
         {tab === 'storefront' && (
-          <form
-            onSubmit={handleSaveStorefront}
-            className="rounded-2xl bg-[#FAF9F5] border border-[#E5E2D8] p-6 md:p-8 space-y-6 max-w-4xl"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E5E2D8]">
-              <div>
-                <h2 className="font-serif-editorial font-medium text-2xl text-[#23242B]">
-                  Live Webstore Copy &amp; Spotlight
-                </h2>
-                <p className="text-xs text-[#6B6A64] mt-1">
-                  Updates homepage hero, ticker, and spotlight selection.
-                </p>
+          <div className="space-y-8 max-w-4xl">
+            <form
+              onSubmit={handleSaveStorefront}
+              className="rounded-2xl bg-[#FAF9F5] border border-[#E5E2D8] p-6 md:p-8 space-y-6"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E5E2D8]">
+                <div>
+                  <h2 className="font-serif-editorial font-medium text-2xl text-[#23242B]">
+                    Front of Store Copy &amp; Hero Visuals
+                  </h2>
+                  <p className="text-xs text-[#6B6A64] mt-1">
+                    Edit your homepage headline, hero image, spotlight resource, and About banner.
+                  </p>
+                </div>
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div>
+                  <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
+                    Store Name
+                  </label>
+                  <input
+                    type="text"
+                    value={sfForm.storeName}
+                    onChange={(e) =>
+                      setSfForm((prev) => ({ ...prev, storeName: e.target.value }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
+                    Brand Tagline
+                  </label>
+                  <input
+                    type="text"
+                    value={sfForm.tagline}
+                    onChange={(e) =>
+                      setSfForm((prev) => ({ ...prev, tagline: e.target.value }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
+                    Hero Eyebrow Label
+                  </label>
+                  <input
+                    type="text"
+                    value={sfForm.heroEyebrow}
+                    onChange={(e) =>
+                      setSfForm((prev) => ({
+                        ...prev,
+                        heroEyebrow: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
+                    Primary Hero CTA Button Text
+                  </label>
+                  <input
+                    type="text"
+                    value={sfForm.heroCtaText}
+                    onChange={(e) =>
+                      setSfForm((prev) => ({
+                        ...prev,
+                        heroCtaText: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
-                  Store Name
+                  Hero Headline
                 </label>
                 <input
                   type="text"
-                  value={sfForm.storeName}
-                  onChange={(e) =>
-                    setSfForm((prev) => ({ ...prev, storeName: e.target.value }))
-                  }
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
-                  Brand Tagline
-                </label>
-                <input
-                  type="text"
-                  value={sfForm.tagline}
-                  onChange={(e) =>
-                    setSfForm((prev) => ({ ...prev, tagline: e.target.value }))
-                  }
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
-                  Hero Eyebrow Label
-                </label>
-                <input
-                  type="text"
-                  value={sfForm.heroEyebrow}
+                  value={sfForm.heroHeadline}
                   onChange={(e) =>
                     setSfForm((prev) => ({
                       ...prev,
-                      heroEyebrow: e.target.value,
+                      heroHeadline: e.target.value,
                     }))
                   }
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-base font-serif-editorial"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
-                  Primary Hero CTA Button Text
-                </label>
-                <input
-                  type="text"
-                  value={sfForm.heroCtaText}
-                  onChange={(e) =>
-                    setSfForm((prev) => ({
-                      ...prev,
-                      heroCtaText: e.target.value,
-                    }))
-                  }
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
-                Hero Headline
-              </label>
-              <input
-                type="text"
-                value={sfForm.heroHeadline}
-                onChange={(e) =>
-                  setSfForm((prev) => ({
-                    ...prev,
-                    heroHeadline: e.target.value,
-                  }))
-                }
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-base font-serif-editorial"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
-                Hero Subtitle
-              </label>
-              <textarea
-                rows={3}
-                value={sfForm.heroSubtitle}
-                onChange={(e) =>
-                  setSfForm((prev) => ({
-                    ...prev,
-                    heroSubtitle: e.target.value,
-                  }))
-                }
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div>
-                <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
-                  Announcement Strip Text
-                </label>
-                <input
-                  type="text"
-                  value={sfForm.announcementText}
-                  onChange={(e) =>
-                    setSfForm((prev) => ({
-                      ...prev,
-                      announcementText: e.target.value,
-                    }))
-                  }
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
-                  Spotlight Hero Product
-                </label>
-                <select
-                  value={sfForm.spotlightProductId}
-                  onChange={(e) =>
-                    setSfForm((prev) => ({
-                      ...prev,
-                      spotlightProductId: e.target.value,
-                    }))
-                  }
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
-                >
-                  {adminProducts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.title} (${p.price} USD)
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="pt-4 border-t border-[#E5E2D8] space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
-                  Brand Story Heading
-                </label>
-                <input
-                  type="text"
-                  value={sfForm.storyTitle}
-                  onChange={(e) =>
-                    setSfForm((prev) => ({
-                      ...prev,
-                      storyTitle: e.target.value,
-                    }))
-                  }
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
-                  Brand Story Copy
+                  Hero Subtitle
                 </label>
                 <textarea
                   rows={3}
-                  value={sfForm.storyBody}
+                  value={sfForm.heroSubtitle}
                   onChange={(e) =>
                     setSfForm((prev) => ({
                       ...prev,
-                      storyBody: e.target.value,
+                      heroSubtitle: e.target.value,
                     }))
                   }
                   className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
                 />
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-              <p className="text-xs text-[#6B6A64]">
-                {sfForm.updatedAt
-                  ? `Last synced: ${new Date(sfForm.updatedAt).toLocaleString()}`
-                  : 'Ready to publish updates'}
-              </p>
-              <button
-                type="submit"
-                disabled={savingStorefront}
-                className="inline-flex items-center gap-2 px-7 py-3 rounded-full bg-[#23242B] hover:bg-[#32343D] disabled:opacity-60 text-[#FAF9F5] text-sm font-semibold btn-tactile cursor-pointer"
-              >
-                <Sparkles className="w-4 h-4 text-[#E56B5D]" />
-                {savingStorefront
-                  ? 'Publishing...'
-                  : 'Publish Live to Customer Store'}
-              </button>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div>
+                  <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
+                    Announcement Strip Text
+                  </label>
+                  <input
+                    type="text"
+                    value={sfForm.announcementText}
+                    onChange={(e) =>
+                      setSfForm((prev) => ({
+                        ...prev,
+                        announcementText: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
+                    Spotlight Hero Product
+                  </label>
+                  <select
+                    value={sfForm.spotlightProductId}
+                    onChange={(e) =>
+                      setSfForm((prev) => ({
+                        ...prev,
+                        spotlightProductId: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
+                  >
+                    {adminProducts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title} ({p.accessType === 'free' ? 'FREE' : `$${p.price} USD`})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Front of Store Hero Spotlight Image Control */}
+              <div className="p-4 rounded-xl bg-[#F3F1EA] border border-[#E5E2D8] space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#23242B]">
+                      Homepage Hero Spotlight Image
+                    </p>
+                    <p className="text-[11px] text-[#6B6A64]">
+                      Upload a custom image or pick a saved project asset for the front-page showcase card.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#23242B] text-[#FAF9F5] text-xs font-semibold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>
+                        {uploadingStoreImgTarget === 'heroImage'
+                          ? 'Uploading...'
+                          : 'Upload New Image'}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.webp"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          const url = await uploadPreviewAsset(file, 'heroImage');
+                          if (url) {
+                            setSfForm((prev) => ({ ...prev, heroImage: url }));
+                            setActionNotice(
+                              'Hero image uploaded. Click "Publish Live to Customer Store" to save.'
+                            );
+                          }
+                        }}
+                      />
+                    </label>
+                    {sfForm.heroImage && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSfForm((prev) => ({ ...prev, heroImage: '' }))
+                        }
+                        className="px-3 py-1.5 rounded-full border border-[#E5E2D8] bg-white text-xs font-medium text-[#6B6A64] hover:text-[#23242B] cursor-pointer"
+                      >
+                        Use Product Cover
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-4 items-start">
+                  <img
+                    src={resolveProductImage(
+                      sfForm.heroImage ||
+                        adminProducts.find((p) => p.id === sfForm.spotlightProductId)
+                          ?.image ||
+                        '/assets/images/solobiz_os_showcase_1795209164172.jpg'
+                    )}
+                    alt="Current homepage hero preview"
+                    referrerPolicy="no-referrer"
+                    className="w-36 aspect-[4/3] rounded-xl object-cover border border-[#E5E2D8] bg-white shrink-0"
+                  />
+
+                  {mediaLibrary.length > 0 && (
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <p className="text-[11px] font-medium text-[#6B6A64]">
+                        Saved project &amp; uploaded images:
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {mediaLibrary.slice(0, 10).map((img) => {
+                          const active = sfForm.heroImage === img.url;
+                          return (
+                            <button
+                              key={`hero-${img.url}`}
+                              type="button"
+                              onClick={() =>
+                                setSfForm((prev) => ({ ...prev, heroImage: img.url }))
+                              }
+                              title={img.label}
+                              className={`w-12 h-12 rounded-lg overflow-hidden border transition-all cursor-pointer ${
+                                active
+                                  ? 'border-[#E56B5D] ring-2 ring-[#E56B5D]/30'
+                                  : 'border-[#E5E2D8] opacity-85 hover:opacity-100'
+                              }`}
+                            >
+                              <img
+                                src={img.url}
+                                alt={img.label}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Brand Story Section + Image */}
+              <div className="pt-4 border-t border-[#E5E2D8] space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
+                    Brand Story Heading
+                  </label>
+                  <input
+                    type="text"
+                    value={sfForm.storyTitle}
+                    onChange={(e) =>
+                      setSfForm((prev) => ({
+                        ...prev,
+                        storyTitle: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#23242B] mb-1.5">
+                    Brand Story Copy
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={sfForm.storyBody}
+                    onChange={(e) =>
+                      setSfForm((prev) => ({
+                        ...prev,
+                        storyBody: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E2D8] text-sm"
+                  />
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#F3F1EA] border border-[#E5E2D8] space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-[#23242B]">
+                      About Page Studio Image
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#E5E2D8] bg-white hover:bg-[#EAE6DA] text-xs font-semibold text-[#23242B] cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>
+                          {uploadingStoreImgTarget === 'storyImage'
+                            ? 'Uploading...'
+                            : 'Upload About Image'}
+                        </span>
+                        <input
+                          type="file"
+                          accept=".jpg,.jpeg,.png,.webp"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            const url = await uploadPreviewAsset(file, 'storyImage');
+                            if (url) {
+                              setSfForm((prev) => ({ ...prev, storyImage: url }));
+                            }
+                          }}
+                        />
+                      </label>
+                      {sfForm.storyImage && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSfForm((prev) => ({ ...prev, storyImage: '' }))
+                          }
+                          className="px-3 py-1.5 rounded-full border border-[#E5E2D8] bg-white text-xs text-[#6B6A64] cursor-pointer"
+                        >
+                          Reset Default
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <img
+                      src={resolveProductImage(
+                        sfForm.storyImage ||
+                          '/assets/images/craftedlabs_studio_story_1795209165556.jpg'
+                      )}
+                      alt="About page studio banner"
+                      className="w-28 aspect-[16/10] rounded-lg object-cover border border-[#E5E2D8] bg-white"
+                    />
+                    {mediaLibrary.slice(0, 8).map((img) => (
+                      <button
+                        key={`story-${img.url}`}
+                        type="button"
+                        onClick={() =>
+                          setSfForm((prev) => ({ ...prev, storyImage: img.url }))
+                        }
+                        title={img.label}
+                        className={`w-11 h-11 rounded-lg overflow-hidden border cursor-pointer ${
+                          sfForm.storyImage === img.url
+                            ? 'border-[#E56B5D] ring-2 ring-[#E56B5D]/30'
+                            : 'border-[#E5E2D8] opacity-85 hover:opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={img.url}
+                          alt={img.label}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+                <p className="text-xs text-[#6B6A64]">
+                  {sfForm.updatedAt
+                    ? `Last synced: ${new Date(sfForm.updatedAt).toLocaleString()}`
+                    : 'Ready to publish updates'}
+                </p>
+                <button
+                  type="submit"
+                  disabled={savingStorefront}
+                  className="inline-flex items-center gap-2 px-7 py-3 rounded-full bg-[#23242B] hover:bg-[#32343D] disabled:opacity-60 text-[#FAF9F5] text-sm font-semibold btn-tactile cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-[#E56B5D]" />
+                  {savingStorefront
+                    ? 'Publishing...'
+                    : 'Publish Live to Customer Store'}
+                </button>
+              </div>
+            </form>
+
+            {/* Homepage Category Cards Editor */}
+            <div className="rounded-2xl bg-[#FAF9F5] border border-[#E5E2D8] p-6 md:p-8 space-y-5">
+              <div>
+                <h3 className="font-serif-editorial font-medium text-xl text-[#23242B]">
+                  Homepage Category Cards (&ldquo;Browse by discipline&rdquo;)
+                </h3>
+                <p className="text-xs text-[#6B6A64] mt-1">
+                  Customize the category card titles, descriptions, and cover images displayed on the front page.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {adminCategories.map((cat) => {
+                  const draft = categoryEdits[cat.id] || {
+                    name: cat.name,
+                    shortDesc: cat.shortDesc,
+                    image: cat.image,
+                  };
+                  const busyCat = savingCategoryId === cat.id;
+                  const uploadingThis =
+                    uploadingStoreImgTarget === `cat-${cat.id}`;
+                  return (
+                    <div
+                      key={cat.id}
+                      className="rounded-xl border border-[#E5E2D8] bg-white p-4 space-y-3"
+                    >
+                      <div className="flex items-start gap-3">
+                        <img
+                          src={resolveProductImage(draft.image)}
+                          alt={draft.name}
+                          className="w-20 aspect-[4/3] rounded-lg object-cover border border-[#E5E2D8] shrink-0"
+                        />
+                        <div className="flex-1 min-w-0 space-y-2">
+                          <input
+                            type="text"
+                            value={draft.name}
+                            onChange={(e) =>
+                              setCategoryEdits((prev) => ({
+                                ...prev,
+                                [cat.id]: { ...draft, name: e.target.value },
+                              }))
+                            }
+                            className="w-full px-3 py-1.5 rounded-lg border border-[#E5E2D8] text-xs font-semibold text-[#23242B]"
+                          />
+                          <textarea
+                            rows={2}
+                            value={draft.shortDesc}
+                            onChange={(e) =>
+                              setCategoryEdits((prev) => ({
+                                ...prev,
+                                [cat.id]: { ...draft, shortDesc: e.target.value },
+                              }))
+                            }
+                            className="w-full px-3 py-1.5 rounded-lg border border-[#E5E2D8] text-xs text-[#6B6A64]"
+                          />
+                        </div>
+                      </div>
+
+                      {mediaLibrary.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {mediaLibrary.slice(0, 6).map((img) => (
+                            <button
+                              key={`${cat.id}-${img.url}`}
+                              type="button"
+                              onClick={() =>
+                                setCategoryEdits((prev) => ({
+                                  ...prev,
+                                  [cat.id]: { ...draft, image: img.url },
+                                }))
+                              }
+                              title={img.label}
+                              className={`w-9 h-9 rounded-md overflow-hidden border cursor-pointer ${
+                                draft.image === img.url
+                                  ? 'border-[#E56B5D] ring-2 ring-[#E56B5D]/30'
+                                  : 'border-[#E5E2D8] opacity-80 hover:opacity-100'
+                              }`}
+                            >
+                              <img
+                                src={img.url}
+                                alt={img.label}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E5E2D8]">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#E5E2D8] hover:bg-[#F3F1EA] text-xs font-medium text-[#23242B] cursor-pointer">
+                          <Upload className="w-3.5 h-3.5 text-[#6B6A64]" />
+                          <span>
+                            {uploadingThis ? 'Uploading...' : 'Upload Card Image'}
+                          </span>
+                          <input
+                            type="file"
+                            accept=".jpg,.jpeg,.png,.webp"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              const url = await uploadPreviewAsset(
+                                file,
+                                `cat-${cat.id}`
+                              );
+                              if (url) {
+                                setCategoryEdits((prev) => ({
+                                  ...prev,
+                                  [cat.id]: { ...draft, image: url },
+                                }));
+                              }
+                            }}
+                          />
+                        </label>
+
+                        <button
+                          type="button"
+                          disabled={busyCat}
+                          onClick={() => void handleSaveCategoryCard(cat.id)}
+                          className="px-4 py-1.5 rounded-full bg-[#23242B] hover:bg-[#32343D] disabled:opacity-60 text-[#FAF9F5] text-xs font-semibold cursor-pointer"
+                        >
+                          {busyCat ? 'Saving...' : 'Save Card'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </form>
+          </div>
         )}
 
         {/* TAB 4: ORDERS, SUBSCRIBERS & INBOX */}

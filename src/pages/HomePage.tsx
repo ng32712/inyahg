@@ -104,9 +104,12 @@ export default function HomePage() {
                   to={`/product/${spotlightProduct.slug}`}
                   className="block aspect-[4/3] rounded-xl overflow-hidden bg-[#EAE6DA]"
                 >
-                  {!spotlightImgErr && spotlightProduct.image ? (
+                  {!spotlightImgErr &&
+                  (storefrontSettings.heroImage || spotlightProduct.image) ? (
                     <img
-                      src={resolveProductImage(spotlightProduct.image)}
+                      src={resolveProductImage(
+                        storefrontSettings.heroImage || spotlightProduct.image
+                      )}
                       alt={spotlightProduct.imageAlt || spotlightProduct.title}
                       referrerPolicy="no-referrer"
                       onError={() => setSpotlightImgErr(true)}

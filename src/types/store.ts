@@ -157,7 +157,9 @@ export interface StorefrontSettings {
   heroCtaText: string;
   announcementText: string;
   spotlightProductId: string;
+  heroImage?: string;
   storyTitle: string;
   storyBody: string;
+  storyImage?: string;
   updatedAt: string;
 }
